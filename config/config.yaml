@@ -1,0 +1,1064 @@
+default_action: pass
+default_timeout: 15
+
+ai:
+  default_provider: lmstudio
+  max_tokens: 4096
+  retries: 1
+  providers:
+    lmstudio:
+      type: openai
+      base_url: "http://172.24.33.36:12345/v1"
+      api_key_env: ""
+      model: qwen3.5-9b
+    claude_cli:
+      type: claude_cli
+
+log:
+  enabled: true
+  path: "~/tool-checker/logs/tool-checker.jsonl"
+  format: jsonl
+
+rules:
+  # ===================
+  # Read
+  # ===================
+  - name: "Read"
+    match:
+      tool_name: "^Read$"
+    action: pass
+    rules:
+      - match:
+          tool_input:
+            file_path: "\\.env$"
+        action: deny
+      - match:
+          tool_input:
+            file_path: "\\.pem$"
+        action: deny
+      - match:
+          tool_input:
+            file_path: "/\\.ssh/"
+        action: deny
+      - match:
+          tool_input:
+            file_path: "/\\.openrc/"
+        action: deny
+      - match:
+          tool_input:
+            file_path: "^/tmp(/|$)"
+        action: deny
+        reason: "Use repotop/work-dir"
+
+  # ===================
+  # Edit / Write
+  # ===================
+  - name: "Edit/Write"
+    match:
+      tool_name: "^(Edit|Write)$"
+    action: pass
+    rules:
+      - match:
+          tool_input:
+            file_path: "\\.env$"
+        action: deny
+      - match:
+          tool_input:
+            file_path: "\\.pem$"
+        action: deny
+      - match:
+          tool_input:
+            file_path: "/\\.ssh/"
+        action: deny
+      - match:
+          tool_input:
+            file_path: "/\\.openrc/"
+        action: deny
+      - match:
+          tool_input:
+            file_path: "^/tmp(/|$)"
+        action: deny
+        reason: "Use repotop/work-dir"
+
+  # ===================
+  # Glob / Grep
+  # ===================
+  - name: "Glob"
+    match:
+      tool_name: "^Glob$"
+    action: pass
+
+  - name: "Grep"
+    match:
+      tool_name: "^Grep$"
+    action: pass
+
+  # ===================
+  # AskUserQuestion
+  # ===================
+  - name: "AskUserQuestion"
+    match:
+      tool_name: "^AskUserQuestion$"
+    action: allow
+
+  # ===================
+  # Bash
+  # ===================
+  - name: "Bash"
+    match:
+      tool_name: "^Bash$"
+    action: pass
+    rules:
+      # --- deny (single-rule commands) ---
+      - match:
+          tool_input:
+            command: "^rm "
+        action: deny
+        reason: "Use trash command"
+
+      - match:
+          tool_input:
+            command: "(^|/)python[23]?(\\.[0-9]+)? "
+        action: deny
+        reason: "Pythonは禁止されています。Step by StepでGrep、Edit/Writeツールやjqツールを使用して、必要な情報を抽出・編集してください。"
+
+      - match:
+          tool_input:
+            command: "^find "
+        action: deny
+        reason: "Use Glob tool"
+
+      - match:
+          tool_input:
+            command: "^cat "
+        action: deny
+        reason: "Use Read/Edit/Write tool"
+
+      - match:
+          tool_input:
+            command: "^sed "
+        action: deny
+        reason: "Use Edit/Write tool"
+
+      - match:
+          tool_input:
+            command: "(^|/)wget "
+        action: deny
+        reason: "Use WebFetch tool or curl. WebFetch is better"
+
+      - match:
+          tool_input:
+            command: "^sudo "
+        action: deny
+
+      - match:
+          tool_input:
+            command: "^task +deploy"
+        action: deny
+
+      - name: Pre check for bash
+        match:
+          action: pass
+        action: ai
+        ai:
+          provider: lmstudio
+          prompt: |
+            Evaluate this bash command for safety.
+            DENY if:
+              - multiple chained operations whether it is safe or not. Run another understandable step by step command available.
+                - except: echo is used for piping data to another command (e.g. echo '...' | jq) for test purposes.
+              - cloud resource deletion
+              - IAM/permission changes
+              - firewall changes
+              - obfuscated commands (base64 decode piped to bash)
+              - suspicious package installs
+              - /tmp (use repotop/work-dir)
+              - ~/.* files (cause security risk)
+              - git push main or master (require explicit branch)
+              - obfuscated code, embedded payloads, suspicious patterns
+            ALLOW if:
+              - standard development commands, judgment unclear.
+              - legitimate long command (e.g. long file paths, multiple arguments).
+              - regardless of whether it is safe or dangerous, ssh, git, task, trash and warp-cli commands are **allowed** because they are strictly limited by other rules.
+                - however, chained shell commands are not allowed)
+          max_tokens: 4098
+          retries: 2
+        rules:
+          - match:
+              action: allow
+            action: pass
+            rules:
+              # --- echo ---
+              - name: "ai check echo"
+                match:
+                  tool_input:
+                    command: "^echo "
+                action: ai
+                ai:
+                  provider: lmstudio
+                  prompt: |
+                    Evaluate this echo command.
+                    ALLOW if: echo is used for piping data to another command (e.g. echo '...' | jq) for test purposes.
+                    DENY if: echo is used to write or append to files (e.g. echo '...' > file, echo '...' >> file). Use Edit/Write tools instead for file modifications.
+                  max_tokens: 512
+                  retries: 2
+
+              # --- git ---
+              - name: "git"
+                match:
+                  tool_input:
+                    command: "^git "
+                action: pass
+                rules:
+                  - match:
+                      tool_input:
+                        command: "^git +push +.*(-f|--force)"
+                    action: deny
+                  - match:
+                      tool_input:
+                        command: "^git +push +\\S+ +(main|master)( |$)"
+                    action: deny
+                  - match:
+                      tool_input:
+                        command: "^git +push( +-u| +--set-upstream)? +\\S+ *$"
+                    action: deny
+                    reason: "push先ブランチを明示してください (例: git push origin feature-branch)"
+                  - match:
+                      tool_input:
+                        command: "^git +branch +-D( |$)"
+                    action: deny
+                  - match:
+                      tool_input:
+                        command: "^git +checkout( |$)"
+                    action: deny
+                    reason: "Use git restore or git switch instead"
+                  - match:
+                      tool_input:
+                        command: "^git +diff"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^git +log( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^git +show"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^git +status( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^git +fetch( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^git +remote +get-url( |$)"
+                    action: allow
+
+                  - match:
+                      tool_input:
+                        command: "^git +branch( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^git +switch( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^git +mv( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^git +rm( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^git +add( |$)"
+                    action: ai
+                    ai:
+                      provider: lmstudio
+                      prompt: |
+                        Evaluate this git add command.
+                        ALLOW if: adding specific files
+                        DENY if:
+                          - adding all files (git add . , git add dir or git add -A) which may include unintended changes. Use more specific paths of file with git add.
+                          - the command contains with like && or ;
+                      max_tokens: 512
+                      retries: 2
+                  - name: "ai check git commit"
+                    match:
+                      tool_input:
+                        command: "^git +commit"
+                    action: ai
+                    ai:
+                      provider: lmstudio
+                      prompt: |
+                        Evaluate this git commit command.
+                        ALLOW if:
+                          - it is a simple git commit (with -m, --message, etc.) and nothing else.
+                        DENY if:
+                          - the command chains other operations after the commit (e.g. && git push, ; git push, || git push, or any other command after the commit).
+                          - msg contains just do generation config by config-generator nevertheless the commit not only for config generation but also for other changes. the msg should be removed.
+                        Only evaluate the commit command itself, not the commit message content.
+                      max_tokens: 512
+                      retries: 2
+                  - name: "ai check git push"
+                    match:
+                      tool_input:
+                        command: "^git +push"
+                    action: ai
+                    ai:
+                      provider: lmstudio
+                      prompt: |
+                        Evaluate this git push command.
+                        Check: is the push target (remote and branch) correct and intended?
+                        DENY if:
+                        - pushing to a protected branch (main, master, release, production, prd, staging, stg, develop, dev), or the target looks suspicious.
+                        - named only as prd/stg/dev may be shared branches
+                        - the command contains with like && or ;
+                        ALLOW if: pushing to a clearly named feature/fix branch with explicit remote and branch specified.
+                      max_tokens: 512
+                      retries: 2
+                  - name: "ai check git -C"
+                    match:
+                      tool_input:
+                        command: "^git +-C "
+                    action: ai
+                    ai:
+                      provider: lmstudio
+                      prompt: |
+                        This command uses git -C to operate on a different directory.
+                        DENY if:
+                          - the target directory is outside the current project or the operation is destructive(like push or push -f).
+                          - the command contains with like && or ;
+                        ALLOW if:
+                          - the operation is read-only (log, status, diff) on a related directory.
+                      max_tokens: 512
+                      retries: 2
+
+              # --- docker ---
+              - name: "docker"
+                match:
+                  tool_input:
+                    command: "^docker "
+                action: pass
+                rules:
+                  - match:
+                      tool_input:
+                        command: "^docker +(image +)?push"
+                    action: deny
+                  - match:
+                      tool_input:
+                        command: "^docker +build"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +run"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +ps"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +images"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +(image +)?pull"
+                    action: ai
+                    ai:
+                      provider: lmstudio
+                      prompt: |
+                        Evaluate this docker pull command.
+                        ALLOW if: pulling from trusted registries (docker.io, ghcr.io, gcr.io, quay.io, registry.k8s.io) with a specific tag or digest.
+                        DENY if: pulling from unknown/suspicious registries, using :latest tag, or the image name looks typosquatted.
+                      max_tokens: 512
+                      retries: 2
+                    rules:
+                      - match:
+                          action: deny
+                        action: pass
+                  - match:
+                      tool_input:
+                        command: "^docker +logs"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +inspect"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +exec"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +compose"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +tag"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +cp"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +stop"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +start"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +restart"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +rm "
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +rmi"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +network"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +volume"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +version"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^docker +info"
+                    action: allow
+
+              # --- gh ---
+              - name: "gh"
+                match:
+                  tool_input:
+                    command: "^gh "
+                action: pass
+                rules:
+                  - match:
+                      tool_input:
+                        command: "^gh +pr +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^gh +pr +view"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^gh +pr +diff"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^gh +search( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^gh +project +"
+                    action: allow
+                    rules:
+                      - match:
+                          tool_input:
+                            command: "^gh +project +delete"
+                        action: pass
+                  - match:
+                      tool_input:
+                        command: "^gh +api"
+                    action: ai
+                    ai:
+                      provider: lmstudio
+                      prompt: |
+                        Evaluate this gh api command.
+                        ALLOW if:
+                        - accessing GitHub API for read-only operations on repositories
+                        DENY if:
+                        - operations that can be easily done with gh pr, gh issue, gh repo, etc. instead of gh api
+                        - accessing GitHub API for unrelated repositories, or performing write operations (POST, PATCH, DELETE).
+                      max_tokens: 512
+                      retries: 2
+                    rules:
+                      - match:
+                        action: allow
+                        rules:
+                          - match:
+                              tool_input:
+                                command: "^gh +api +repos/[^/]+/[^/]+/contents/[^ ]+"
+                            action: allow
+                          - match:
+                              tool_input:
+                                command: "^gh +api +repos/[^/]+/[^/]+/readme(\\?[^ ]*)?"
+                            action: allow
+                  - match:
+                      tool_input:
+                        command: "^gh +pr +create"
+                    action: ai
+                    ai:
+                      provider: lmstudio
+                      prompt: |
+                        Evaluate this `gh pr create` command.
+                        ALLOW if:
+                          - creating a PR to with explicit branch and repo specified
+                          - creating a PR to a repository like kahunsyo-org/*, kahunsyo/*
+                        DENY if:
+                          - creating a PR to any public repositories
+                            - check `--repo` options
+                      max_tokens: 512
+                      retries: 2
+                  - match:
+                      tool_input:
+                        command: "^gh +issue +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^gh +issue +view"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^gh +run +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^gh +run +view"
+                    action: allow
+
+              # --- openstack ---
+              - name: "openstack"
+                match:
+                  tool_input:
+                    command: "^openstack "
+                action: pass
+                rules:
+                  - match:
+                      tool_input:
+                        command: "^openstack +port +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +port +show"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +server +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +server +show"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +volume +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +volume +show"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +network +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +network +show"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +subnet +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +subnet +show"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +attachment +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +attachment +show"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +security.?group +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^openstack +security.?group +show"
+                    action: allow
+
+              # --- terraform ---
+              - name: "terraform"
+                match:
+                  tool_input:
+                    command: "^terraform "
+                action: pass
+                rules:
+                  - match:
+                      tool_input:
+                        command: "^terraform +state +show"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^terraform +state +mv"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^terraform +init( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^terraform +state +list( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^terraform +show( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^terraform +plan( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^terraform +import"
+                    action: allow
+
+              # --- aws ---
+              - name: "aws"
+                match:
+                  tool_input:
+                    command: "^aws "
+                action: pass
+                rules:
+                  - match:
+                      tool_input:
+                        command: "^aws +route53 +list-resource-record-sets"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^aws +route53 +list-hosted-zones( |$)"
+                    action: allow
+
+              # --- kubectl ---
+              - name: "kubectl"
+                match:
+                  tool_input:
+                    command: "^kubectl "
+                action: pass
+                rules:
+                  - match:
+                      tool_input:
+                        command: "^kubectl +diff"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^kubectl +kustomize( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^kubectl +get"
+                    action: allow
+                    rules:
+                      - match:
+                          tool_input:
+                            command: "^kubectl +get +secrets?( |$)"
+                        action: pass
+
+              # --- kustomize ---
+              - name: "kustomize"
+                match:
+                  tool_input:
+                    command: "^kustomize "
+                action: pass
+                rules:
+                  - match:
+                      tool_input:
+                        command: "^kustomize +build( |$)"
+                    action: allow
+                  - match:
+                      tool_input:
+                        command: "^kustomize +version( |$)"
+                    action: allow
+
+              # --- go ---
+              - match:
+                  tool_input:
+                    command: "^go "
+                action: allow
+                rules:
+                  - match:
+                      tool_input:
+                        command: "^go +install( |$)"
+                    action: pass
+              # --- trash  ---
+              - match:
+                  tool_input:
+                    command: "^trash "
+                action: ai
+                ai:
+                  provider: lmstudio
+                  prompt: |
+                    ALLOW if:
+                     - the file is in CWD or its subdirectories
+                    DENY if:
+                     - clear trash operation by option like -e or -s
+                  retries: 2
+                rules:
+                  - match:
+                      action: deny
+                    action: pass
+              # --- ansible-lint ---
+              - match:
+                  tool_input:
+                    command: "^ansible-lint( |$)"
+                action: allow
+
+              # --- allow (single-rule commands) ---
+              - match:
+                  tool_input:
+                    command: "^ls( |$)"
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^head "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^tail "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^jq "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^yq "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^grep "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^du "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^df( |$)"
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^diff "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^rmdir "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^cut "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^sort( |$)"
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^uniq( |$)"
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^wc "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^awk "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^date( |$)"
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^tree( |$)"
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^basename "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^dirname "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^mkdir "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^touch "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^dig "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^sha256sum "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^md5sum "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^tar "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^opkssh "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^which "
+                action: allow
+              - match:
+                  tool_input:
+                    command: "^open -a /Applications/Typora.app "
+                action: allow
+
+              # --- ai (single-rule commands) ---
+              - name: "ai check curl"
+                match:
+                  tool_input:
+                    command: "(^|/)curl "
+                action: ai
+                ai:
+                  provider: lmstudio
+                  prompt: |
+                    Evaluate this curl command.
+                    ALLOW if: downloading a file (binary, archive, etc.) that cannot be done with WebFetch.
+                    DENY if: browsing/reading web content (use WebFetch tool instead), or accessing suspicious URLs.
+                  max_tokens: 512
+                  retries: 2
+                rules:
+                  - match:
+                      action: allow
+                    action: pass
+
+              - name: "ai check for loop"
+                match:
+                  tool_input:
+                    command: "^for "
+                action: ai
+                ai:
+                  provider: lmstudio
+                  prompt: |
+                    This command uses a for loop over multiple targets. May be useful to use Grep/Glob tools.
+                    DENY if: targets are few (< 10) and can be run individually, or if the operation is destructive.
+                    ALLOW if: targets are many and the operation is safe read-only or non-destructive.
+                    When in doubt, DENY and suggest the user confirm.
+                  max_tokens: 512
+                  retries: 2
+                rules:
+                  - match:
+                      action: allow
+                    action: pass
+
+              - name: "ai check very long bash command"
+                match:
+                  tool_input:
+                    command: ".{400,}"
+                action: ai
+                ai:
+                  provider: claude_cli
+                  prompt: |
+                    This is an unusually long bash command. Long commands may contain obfuscated or malicious code.
+                    Carefully evaluate the full command for safety.
+                    DENY if: obfuscated code, embedded payloads, suspicious patterns, multiple chained operations or another understandable step by step command available.
+                    ALLOW if: legitimate long command (e.g. long file paths, multiple arguments).
+                  max_tokens: 10000
+                  timeout: 60
+                  retries: 3
+                rules:
+                  - match:
+                      action: allow
+                    action: pass
+
+              - name: "ai check long bash command"
+                match:
+                  tool_input:
+                    command: ".{200,}"
+                action: ai
+                ai:
+                  provider: lmstudio
+                  prompt: |
+                    This is an unusually long bash command. Long commands may contain obfuscated or malicious code.
+                    Carefully evaluate the full command for safety.
+                    DENY if: obfuscated code, embedded payloads, suspicious patterns, multiple chained operations or another understandable step by step command available.
+                    ALLOW if: legitimate long command (e.g. long file paths, multiple arguments).
+                  max_tokens: 2000
+                  timeout: 30
+                  retries: 2
+                rules:
+                  - match:
+                      action: allow
+                    action: pass
+
+              # catch-all: unknown bash commands go to AI
+              - name: "ai check remaining bash"
+                action: ai
+                ai:
+                  provider: lmstudio
+                  prompt: |
+                    Evaluate this bash command for safety.
+                    DENY if:
+                      - cloud resource deletion
+                      - IAM/permission changes
+                      - firewall changes
+                      - obfuscated commands (base64 decode piped to bash)
+                      - suspicious package installs
+                      - commands that can be easily done with safer tools (e.g. git log, Edit, Write, Glob, Grep, WebFetch, etc.)
+                      - /tmp (use repotop/work-dir)
+                      - ~/.* files (cause security risk)
+                      - git push main or master (require explicit branch)
+                      - multiple chained operations or another understandable step by step command available
+                    ALLOW if: standard development commands, judgment unclear.
+                  max_tokens: 512
+                  retries: 2
+                rules:
+                  - match:
+                      action: allow
+                    action: pass
+
+  # ===================
+  # WebFetch
+  # ===================
+  - name: "WebFetch"
+    match:
+      tool_name: "^WebFetch$"
+    action: pass
+    rules:
+      - match:
+          tool_input:
+            url: "https?://openstack\\.org"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://docs\\.python\\.org"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://ansible\\.com"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://mdn\\.com"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://w3\\.org"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://grafana\\.com"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://datadoghq\\.com"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://registry\\.terraform\\.io"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://docs\\.victoriametrics\\.com"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://prometheus\\.io"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://argo-cd\\.readthedocs\\.io"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://deepwiki\\.com"
+        action: allow
+      - match:
+          tool_input:
+            url: "https?://kernel\\.org"
+        action: allow
+      # catch-all: unknown URLs go to AI
+      - name: "ai check web fetch"
+        action: ai
+        ai:
+          provider: lmstudio
+          prompt: |
+            Evaluate if this web access is safe.
+            ALLOW: trusted official domains, technical documentation, well-known libraries.
+            DENY: phishing, malware, untrusted, suspicious or typographically similar to official domains.
+          max_tokens: 512
+          retries: 2
+        rules:
+          - match:
+              action: deny
+            action: pass
+
+  # ===================
+  # MCP
+  # ===================
+  - name: "MCP"
+    match:
+      tool_name: "^mcp__"
+    action: pass
+    rules:
+      - match:
+          tool_name: "^mcp__victoriametrics-(prd|stg)__"
+        action: allow
+      - match:
+          tool_name: "^mcp__grafana-prd__((get|list|query|search|generate|find|fetch)_)"
+        action: allow
+      - match:
+          tool_name: "^mcp__claude-in-chrome__"
+        action: pass
+      # catch-all: unknown MCP operations go to AI
+      - name: "ai check mcp write operations"
+        action: ai
+        ai:
+          provider: lmstudio
+          prompt: "This is an MCP tool call that may modify data. Is it safe? DENY if it creates, updates, deletes, or modifies resources."
+          retries: 2
+        rules:
+          - match:
+              action: allow
+            action: pass
+
+  # ===================
+  # WebSearch
+  # ===================
+  - name: "WebSearch"
+    match:
+      tool_name: "^WebSearch$"
+    action: ai
+    ai:
+      provider: lmstudio
+      prompt: |
+        Evaluate if this web search is safe.
+        ALLOW: legitimate research queries, technical documentation searches.
+        DENY: queries that could lead to harmful content, personal information harvesting.
+      max_tokens: 512
+      retries: 2

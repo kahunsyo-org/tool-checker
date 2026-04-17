@@ -1,0 +1,9 @@
+default_action: ask
+rules:
+  - name: "block destructive bash"
+    match:
+      tool_name: "^Bash$"
+      tool_input:
+        command: "rm\\s+-rf"
+    action: deny
+    reason: "Destructive command blocked"

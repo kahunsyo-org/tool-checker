@@ -1,0 +1,1 @@
+{"session_id":"test-004","tool_name":"Write","tool_input":{"file_path":"/etc/passwd","content":"hacked"},"tool_use_id":"toolu_04","hook_event_name":"PreToolUse"}

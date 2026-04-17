@@ -1,0 +1,16 @@
+default_action: ask
+
+rules:
+  - name: "AI check dangerous bash"
+    match:
+      tool_name: "^Bash$"
+    action: ai
+    ai:
+      provider: claude_cli
+      prompt: "このBashコマンドは安全ですか？ファイル削除やシステム変更を伴うコマンドはDENYしてください。"
+
+ai:
+  default_provider: claude_cli
+  providers:
+    claude_cli:
+      type: claude_cli

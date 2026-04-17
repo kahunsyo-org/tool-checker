@@ -1,0 +1,8 @@
+default_action: ask
+rules:
+  - name: "pass to claude code"
+    match:
+      tool_name: "^Bash$"
+      tool_input:
+        command: "^echo "
+    action: pass

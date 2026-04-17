@@ -1,0 +1,19 @@
+default_action: ask
+
+rules:
+  - name: "AI check dangerous bash"
+    match:
+      tool_name: "^Bash$"
+    action: ai
+    ai:
+      provider: lmstudio
+      prompt: "このBashコマンドは安全ですか？ファイル削除やシステム変更を伴うコマンドはDENYしてください。"
+
+ai:
+  default_provider: lmstudio
+  providers:
+    lmstudio:
+      type: openai
+      base_url: "http://192.168.10.35:12345/v1"
+      api_key_env: ""
+      model: "openai/gpt-oss-20b"

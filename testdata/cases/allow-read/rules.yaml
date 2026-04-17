@@ -1,0 +1,7 @@
+default_action: ask
+rules:
+  - name: "allow safe reads"
+    match:
+      tool_name: "^(Read|Glob|Grep)$"
+    action: allow
+    reason: "Safe read operation"

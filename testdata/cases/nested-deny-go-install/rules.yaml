@@ -1,0 +1,15 @@
+default_action: ask
+rules:
+  - name: "allow go"
+    match:
+      tool_name: "^Bash$"
+      tool_input:
+        command: "^go\\s"
+    action: allow
+    rules:
+      - name: "deny go install"
+        match:
+          tool_input:
+            command: "^go\\s+install\\s"
+        action: deny
+        reason: "go install is not allowed"

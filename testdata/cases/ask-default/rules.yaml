@@ -1,0 +1,6 @@
+default_action: ask
+rules:
+  - name: "allow reads"
+    match:
+      tool_name: "^Read$"
+    action: allow

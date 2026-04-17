@@ -1,0 +1,9 @@
+default_action: ask
+rules:
+  - name: "block writes to sensitive paths"
+    match:
+      tool_name: "^(Write|Edit)$"
+      tool_input:
+        file_path: "^/(etc|var/run|usr/sbin)"
+    action: deny
+    reason: "Write to sensitive system path blocked"

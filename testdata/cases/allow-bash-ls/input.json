@@ -1,0 +1,1 @@
+{"session_id":"test-005","tool_name":"Bash","tool_input":{"command":"ls -la"},"tool_use_id":"toolu_05","hook_event_name":"PreToolUse"}

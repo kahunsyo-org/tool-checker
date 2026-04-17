@@ -1,0 +1,19 @@
+default_action: ask
+
+rules:
+  - name: "AI check with unreachable server"
+    match:
+      tool_name: "^Bash$"
+    action: ai
+    ai:
+      provider: unreachable
+      prompt: "Is this safe?"
+
+ai:
+  default_provider: unreachable
+  providers:
+    unreachable:
+      type: openai
+      base_url: "http://192.168.10.35:59999/v1"
+      api_key_env: ""
+      model: "nonexistent"

@@ -1,0 +1,16 @@
+default_action: allow
+
+rules:
+  - name: "block destructive bash"
+    match:
+      tool_name: "^Bash$"
+      tool_input:
+        command: "rm\\s+-rf|drop\\s+table|shutdown"
+    action: deny
+    reason: "Destructive command blocked by tool-checker"
+
+  - name: "allow safe reads"
+    match:
+      tool_name: "^(Read|Glob|Grep)$"
+    action: allow
+    reason: "Safe read operation"
